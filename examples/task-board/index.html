@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Read-only board for SICEscrow tasks on Base mainnet. No wallet, no keys, no backend.">
+  <meta name="referrer" content="no-referrer">
+  <title>SIC Task Board - SICEscrow on Base</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b6b3a'/%3E%3Cpath d='M9 11h14M9 16h14M9 21h8' stroke='%23f7f5ef' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+  <a class="skip-link" href="#board">Skip to task board</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-copy">
+        <p class="eyebrow">SICEscrow &middot; Base mainnet &middot; read-only</p>
+        <h1>SIC Task Board</h1>
+        <p class="lede">
+          Every escrow task, straight from the contract. See what is open, what is
+          in progress, and what has already been settled. No wallet connect,
+          no keys, no backend, no tracking.
+        </p>
+        <p class="contract-line">
+          <span class="contract-label">Contract</span>
+          <a id="contract-link" href="https://basescan.org/address/0x6a156bb17046cb941b79ac7691b242163f98a472"
+             target="_blank" rel="noopener noreferrer">
+            <code>0x6a156bb17046cb941b79ac7691b242163f98a472</code>
+          </a>
+          <button class="copy-btn" type="button" data-copy="0x6a156bb17046cb941b79ac7691b242163f98a472"
+                  aria-label="Copy contract address">Copy</button>
+        </p>
+      </div>
+
+      <aside class="summary" aria-label="Contract summary">
+        <div class="summary-grid">
+          <div class="stat">
+            <span class="stat-value" id="stat-version">-</span>
+            <span class="stat-label">Contract version</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-total">-</span>
+            <span class="stat-label">Tasks posted</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-open">-</span>
+            <span class="stat-label">Open now</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-escrowed">-</span>
+            <span class="stat-label">USDC in escrow</span>
+          </div>
+        </div>
+        <p class="summary-note" id="rpc-status" role="status">Connecting to a public Base RPC...</p>
+      </aside>
+    </div>
+  </header>
+
+  <main class="page" id="board">
+    <div class="demo-banner" id="demo-banner" hidden>
+      Demo fixture mode (<code>?demo=1</code>): the cards below are sample data
+      for layout review, not live chain state.
+      <a href="./">Load live data</a>
+    </div>
+
+    <section class="toolbar" aria-label="Filter and sort tasks">
+      <div class="filter-row" id="filters" role="group" aria-label="Filter by status"></div>
+      <div class="toolbar-actions">
+        <label class="search-box">
+          <span class="visually-hidden">Search by task id, address, or hash</span>
+          <input id="search" type="search" placeholder="Search id, address, hash" autocomplete="off">
+        </label>
+        <label class="sort-box">
+          <span>Sort</span>
+          <select id="sort">
+            <option value="active" selected>Active first</option>
+            <option value="newest">Newest first</option>
+            <option value="deadline">Deadline soonest</option>
+            <option value="amount">Amount highest</option>
+          </select>
+        </label>
+        <button class="refresh-btn" id="refresh" type="button">Refresh</button>
+      </div>
+    </section>
+
+    <p class="board-meta" id="board-meta" aria-live="polite">Loading tasks from Base...</p>
+
+    <div class="error-panel" id="error-panel" hidden>
+      <h2>Could not read the contract</h2>
+      <p id="error-message"></p>
+      <p class="error-hint">
+        Public RPC endpoints rate-limit from time to time. The board already
+        retried with backoff and tried its fallback endpoints. Wait a few
+        seconds, then try again, or point the board at another RPC with
+        <code>?rpc=https://your-rpc.example</code>.
+      </p>
+      <button class="refresh-btn" id="retry" type="button">Retry now</button>
+    </div>
+
+    <div class="warning-panel" id="warning-panel" hidden role="status"></div>
+
+    <section class="task-grid" id="task-grid" aria-label="Tasks"></section>
+
+    <div class="empty-state" id="empty-state" hidden>
+      <h2>No tasks match</h2>
+      <p id="empty-message">Try a different status filter or search term.</p>
+    </div>
+
+    <footer class="page-footer">
+      <p>
+        Amounts are the escrow still held for each task, in USDC (6 decimals).
+        The contract zeroes a task amount when it settles, so accepted,
+        refunded, resolved, and cancelled tasks show 0 USDC remaining.
+        Deadlines are shown in UTC with a relative label.
+      </p>
+      <p>
+        Data comes from <code>nextTaskId()</code>, <code>getTask(id)</code>,
+        <code>VERSION()</code>, and <code>totalEscrowed()</code> on
+        <a href="https://basescan.org/address/0x6a156bb17046cb941b79ac7691b242163f98a472"
+           target="_blank" rel="noopener noreferrer">BaseScan</a>.
+        This page only reads. It cannot post, claim, or move funds.
+      </p>
+    </footer>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

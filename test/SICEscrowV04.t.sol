@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {SICEscrowV04} from "../contracts/SICEscrowV04.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
 
@@ -29,6 +30,28 @@ contract BlocklistUSDC is ERC20 {
     function _update(address from, address to, uint256 value) internal override {
         require(!blocked[from] && !blocked[to], "BlocklistUSDC: blocked");
         super._update(from, to, value);
+    }
+}
+
+/// @notice Minimal EIP-1271 contract wallet: an owner key signs, the wallet
+///         contract is the account that holds balances and claimable credit.
+contract ContractWallet1271 {
+    address public immutable owner;
+
+    constructor(address owner_) {
+        owner = owner_;
+    }
+
+    function isValidSignature(bytes32 hash, bytes memory signature) external view returns (bytes4) {
+        return ECDSA.recover(hash, signature) == owner ? bytes4(0x1626ba7e) : bytes4(0xffffffff);
+    }
+
+    function submit(SICEscrowV04 escrow, uint256 taskId, bytes32 resultHash) external {
+        escrow.submitResult(taskId, resultHash);
+    }
+
+    function pull(SICEscrowV04 escrow, address to, uint256 amount) external {
+        escrow.claim(to, amount);
     }
 }
 
@@ -349,10 +372,12 @@ contract SICEscrowV04Test is Test {
         vm.prank(poster);
         escrow.acceptTask(taskId);
         assertEq(escrow.claimableTotal(), 100 * ONE);
-        // Owner can lower the TVL cap to 100 USDC while liability is already
-        // 100 claimable: the guard compares against totalEscrowed (0) only.
-        escrow.setMaxTotalEscrowed(100 * ONE);
-        assertEq(escrow.maxTotalEscrowed(), escrow.claimableTotal());
+        // Owner can lower the TVL cap to 50 USDC while liability is already
+        // 100 claimable: the guard compares against totalEscrowed (0) only,
+        // so the cap ends up below the outstanding liability it claims to bound.
+        escrow.setMaxTaskAmount(10 * ONE);
+        escrow.setMaxTotalEscrowed(50 * ONE);
+        assertLt(escrow.maxTotalEscrowed(), escrow.claimableTotal());
     }
 
     // --- Finding F2: one junk proposal locks poster funds until deadline ---
@@ -405,6 +430,98 @@ contract SICEscrowV04Test is Test {
         vm.prank(poster);
         vm.expectRevert(SICEscrowV04.DeadlinePassed.selector);
         escrow.selectSubmission(taskId, worker);
+    }
+
+    // --- Finding F7: selection does not pin the hash the poster reviewed ---
+    // selectSubmission takes only (taskId, worker) and reads whatever hash is
+    // stored at execution time. submitProposal lets the worker replace that
+    // hash at any point while the bounty is Open. A worker who sees the
+    // poster's selection transaction can swap in a different hash first, so
+    // the task binds to work the poster never reviewed. The poster then has
+    // to catch it and dispute inside the review window, or finalize pays.
+
+    function test_findingF7_proposalSwappedBeforeSelection_bindsUnreviewedHash() public {
+        vm.prank(poster);
+        uint256 taskId = escrow.postBounty(10 * ONE, _deadline(), keccak256("spec"), address(0));
+
+        bytes32 reviewed = keccak256("deliverable the poster inspected");
+        bytes32 swapped = keccak256("something else entirely");
+        vm.prank(worker);
+        escrow.submitProposal(taskId, reviewed);
+        assertEq(escrow.proposals(taskId, worker), reviewed);
+
+        // Ordering the poster cannot prevent: replacement lands first, then
+        // the poster's selection executes against the new stored hash.
+        vm.prank(worker);
+        escrow.submitProposal(taskId, swapped);
+        vm.prank(poster);
+        escrow.selectSubmission(taskId, worker);
+
+        SICEscrowV04.Task memory task = escrow.getTask(taskId);
+        assertEq(task.resultHash, swapped);
+        assertTrue(task.resultHash != reviewed);
+        assertEq(uint256(task.status), uint256(SICEscrowV04.Status.Submitted));
+
+        // If the poster does not dispute in time, anyone finalizes and the
+        // swapped submission is paid in full.
+        vm.warp(block.timestamp + REVIEW);
+        escrow.finalizeTask(taskId);
+        assertEq(escrow.claimable(worker), 9_950_000);
+    }
+
+    // --- Finding F8: claimFor cannot serve a contract-wallet creditor ------
+    // claimFor checks ECDSA.recover(digest, sig) == creditor. A smart wallet
+    // creditor has no private key, so no signature ever recovers to its
+    // address, even one its EIP-1271 isValidSignature accepts. The relayer
+    // path is unusable for exactly the agent wallets this design targets.
+    // Direct claim from the wallet still works, which bounds the impact.
+
+    function test_findingF8_contractWalletCreditor_relayerClaimRejected() public {
+        ContractWallet1271 wallet = new ContractWallet1271(signingWorker);
+
+        vm.prank(poster);
+        uint256 taskId = escrow.postAndAssign(ONE, _deadline(), keccak256("spec"), address(wallet), address(0));
+        wallet.submit(escrow, taskId, keccak256("result"));
+        vm.prank(poster);
+        escrow.acceptTask(taskId);
+        assertEq(escrow.claimable(address(wallet)), 995_000);
+
+        uint64 expiry = uint64(block.timestamp + 1 days);
+        bytes32 digest = escrow.claimDigest(address(wallet), alternate, 995_000, expiry);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(workerKey, digest);
+        bytes memory sig = abi.encodePacked(r, s, v);
+
+        // The wallet itself accepts this signature under EIP-1271...
+        assertEq(wallet.isValidSignature(digest, sig), bytes4(0x1626ba7e));
+        // ...but claimFor recovers the owner EOA, not the wallet, and rejects.
+        vm.expectRevert(SICEscrowV04.BadClaimSignature.selector);
+        escrow.claimFor(address(wallet), alternate, 995_000, expiry, sig);
+        assertEq(escrow.claimable(address(wallet)), 995_000);
+
+        // Funds are not trapped: the wallet can still pull directly.
+        wallet.pull(escrow, alternate, 995_000);
+        assertEq(usdc.balanceOf(alternate), 995_000);
+    }
+
+    // --- Finding F9: paymentChallenge amount reads zero after settlement ---
+    // _close, refundTask and cancelTask zero task.amount, and
+    // paymentChallenge reports task.amount verbatim. An agent or indexer
+    // quoting a settled task therefore sees amount 0 with a terminal
+    // status, and the original amount survives only in event logs.
+
+    function test_findingF9_challengeAmountZeroedOnceTaskSettles() public {
+        uint256 taskId = _postAndSubmit(10 * ONE, worker);
+        assertEq(escrow.paymentChallenge(taskId).amount, 10 * ONE);
+
+        vm.prank(poster);
+        escrow.acceptTask(taskId);
+
+        SICEscrowV04.Challenge memory c = escrow.paymentChallenge(taskId);
+        assertEq(c.amount, 0);
+        assertEq(uint256(c.status), uint256(SICEscrowV04.Status.Accepted));
+        assertEq(escrow.getTask(taskId).amount, 0);
+        // The money is real and credited; only the quoted amount vanished.
+        assertEq(escrow.claimable(worker), 9_950_000);
     }
 
     // --- MockUSDC sanity for the Sepolia script path -----------------------

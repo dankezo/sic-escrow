@@ -49,10 +49,19 @@
           </div>
           <div class="stat">
             <span class="stat-value" id="stat-escrowed">-</span>
-            <span class="stat-label">USDC in escrow</span>
+            <span class="stat-label">USDC still locked</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-awarded">-</span>
+            <span class="stat-label">USDC awarded (nominal)</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-block">-</span>
+            <span class="stat-label">Pinned block</span>
           </div>
         </div>
         <p class="summary-note" id="rpc-status" role="status">Connecting to a public Base RPC...</p>
+        <p class="summary-note" id="refresh-status" role="status">No successful refresh yet in this session.</p>
       </aside>
     </div>
   </header>
@@ -77,11 +86,22 @@
             <option value="active" selected>Active first</option>
             <option value="newest">Newest first</option>
             <option value="deadline">Deadline soonest</option>
-            <option value="amount">Amount highest</option>
+            <option value="amount">Award highest</option>
           </select>
         </label>
         <button class="refresh-btn" id="refresh" type="button">Refresh</button>
       </div>
+    </section>
+
+    <section class="rpc-settings" aria-label="RPC endpoint settings">
+      <label class="rpc-label" for="rpc-input">RPC endpoint</label>
+      <input id="rpc-input" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+             placeholder="https://mainnet.base.org">
+      <div class="rpc-actions">
+        <button class="refresh-btn" id="rpc-save" type="button">Save and reload</button>
+        <button class="copy-btn rpc-reset" id="rpc-reset" type="button">Reset to defaults</button>
+      </div>
+      <p class="rpc-note" id="rpc-note">Using the built-in public endpoints, in order, with failover.</p>
     </section>
 
     <p class="board-meta" id="board-meta" aria-live="polite">Loading tasks from Base...</p>
@@ -91,8 +111,9 @@
       <p id="error-message"></p>
       <p class="error-hint">
         Public RPC endpoints rate-limit from time to time. The board already
-        retried with backoff and tried its fallback endpoints. Wait a few
-        seconds, then try again, or point the board at another RPC with
+        retried with backoff and failed over to its fallback endpoints. Wait
+        a few seconds, then try again, or save another endpoint in the RPC
+        settings above (it is kept in this browser) or pass
         <code>?rpc=https://your-rpc.example</code>.
       </p>
       <button class="refresh-btn" id="retry" type="button">Retry now</button>
@@ -109,14 +130,19 @@
 
     <footer class="page-footer">
       <p>
-        Amounts are the escrow still held for each task, in USDC (6 decimals).
-        The contract zeroes a task amount when it settles, so accepted,
-        refunded, resolved, and cancelled tasks show 0 USDC remaining.
+        Two amounts, kept apart on purpose: the original award is the
+        nominal USDC a task was posted with, read from its
+        <code>TaskPosted</code> log; still locked is the escrow the contract
+        holds right now. Settlement zeroes the locked amount, so a settled
+        task shows 0 still locked next to its real award, not a 0 award.
         Deadlines are shown in UTC with a relative label.
       </p>
       <p>
-        Data comes from <code>nextTaskId()</code>, <code>getTask(id)</code>,
-        <code>VERSION()</code>, and <code>totalEscrowed()</code> on
+        Every refresh pins one block, then reads <code>VERSION()</code>,
+        <code>nextTaskId()</code>, <code>totalEscrowed()</code>, and
+        <code>getTask(id)</code> at that block through Multicall3
+        <code>aggregate3</code>, with a JSON-RPC batch fallback, plus
+        <code>TaskPosted</code> logs up to the same block. Verify any task on
         <a href="https://basescan.org/address/0x6a156bb17046cb941b79ac7691b242163f98a472"
            target="_blank" rel="noopener noreferrer">BaseScan</a>.
         This page only reads. It cannot post, claim, or move funds.

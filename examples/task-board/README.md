@@ -13,28 +13,38 @@ settled, without reading raw contract calls.
 
 ## What it shows
 
-For every task: id, status name, escrow amount in USDC, deadline in UTC
-plus a relative label (for example "in 3 days"), poster, worker, and
-specHash. It also shows the result hash when one exists, the fee rate
-snapshotted at posting, the contract address, the on-chain contract
-version (`VERSION()`), and the total USDC currently in escrow
-(`totalEscrowed()`).
+For every task: id, status name, deadline in UTC plus a relative label
+(for example "in 3 days"), poster, worker, and specHash. It also shows
+the result hash when one exists, the fee rate snapshotted at posting, the
+contract address, the on-chain contract version (`VERSION()`), the total
+USDC still locked (`totalEscrowed()`), the nominal total awarded, the
+pinned block the board was read at, and when the last successful refresh
+happened. A failed refresh keeps the previous board and says so, with the
+time of that last success, instead of passing stale data off as new.
+
+Two amounts are kept apart on every card, because the contract has two
+different numbers:
+
+- **Original award**: the nominal USDC the task was posted with, decoded
+  from its `TaskPosted` log, with a link to the posting transaction.
+- **Still locked**: `getTask(id).amount`, the escrow the contract holds
+  right now. Settlement zeroes this field, so an accepted task shows its
+  real award next to "0 USDC still locked (settled, escrow released)",
+  never as a 0 USDC task. If the posting log cannot be read, the card
+  says the award was not read instead of guessing.
 
 Open tasks are visually distinct (green rail, raised card, "Open" badge).
 Assigned and submitted tasks use a blue rail, disputed tasks amber, and
 terminal tasks (accepted, refunded, resolved, cancelled) are muted.
-Filter chips narrow the board by status with live counts, and there is a
-search box (id, address, or hash) plus sorting (active first, newest,
-deadline, amount).
+Filter chips narrow the board by status group (All, Active, Settled) or
+by individual status, with live counts, and there is a search box (id,
+address, or hash) plus sorting (active first, newest, deadline, award).
 
-One contract detail worth knowing: `amount` is the escrow still held for
-the task. The contract zeroes it when a task settles, so accepted,
-refunded, resolved, and cancelled tasks show 0 USDC remaining. That is
-the live contract state, not missing data.
-
-Each task links to the contract on BaseScan, where `getTask(id)` can be
-verified under "Read Contract". Poster and worker addresses link to their
-BaseScan pages, and every address and hash has a copy button.
+Each task links to its posting transaction and to the contract on
+BaseScan, where `getTask(id)` can be verified under "Read Contract". The
+pinned block links to its BaseScan block page. Poster and worker
+addresses link to their BaseScan pages, and every address and hash has a
+copy button.
 
 ## How it reads the chain
 
@@ -50,24 +60,46 @@ The ABI was verified against `src/SICEscrow.sol` in this repository:
 Status enum, in contract order: `None`, `Open`, `Assigned`, `Submitted`,
 `Disputed`, `Accepted`, `Refunded`, `Resolved`, `Cancelled`.
 
-Reads are batched JSON-RPC `eth_call` requests: one batch for the contract
-metadata, then `getTask` batches of up to 50. There is no background
-polling. The board refetches only when you press Refresh, and relative
-time labels re-render from cached data once a minute. To protect public
-RPCs, a single load reads at most the latest 200 tasks and says so in the
-UI if older tasks were skipped.
+Every refresh pins one block first (`eth_getBlockByNumber("latest")`,
+then three blocks behind the head so reads do not race node lag on the
+exact head block), and every later read names that block: metadata, tasks,
+and logs all come from the same chain state, and the UI shows the pinned
+block with a BaseScan link. Task reads go through Multicall3
+`aggregate3` (`0xcA11bde05977b3631167028862bE2a173976CA11`) in a single
+`eth_call` per chunk of up to 50, with per-call `allowFailure` so one
+reverting task cannot blank the rest. If Multicall3 is unavailable on an
+endpoint, the board falls back to a JSON-RPC batch at the same pinned
+block, then to individual calls with bounded concurrency (4 at a time),
+and the UI names which path served the read.
+
+Original awards come from `TaskPosted` logs. The posting block of each
+task is located by binary search over block timestamps (batched, about
+27 rounds for the whole board), which stays correct whatever the current
+Base block time is, and the log scan then covers a window of 33 blocks
+around it, far under public `eth_getLogs` range caps. Endpoint limits
+differ by method in practice (one public endpoint rate-limits
+`eth_getLogs`, another refuses archive block lookups, a third caps log
+range and batch size), so the block search and the log scan fail over
+across endpoints independently. A log failure never blanks the board:
+affected cards mark the award as not read.
+
+There is no background polling. The board refetches only when you press
+Refresh, and relative time labels re-render from cached data once a
+minute. To protect public RPCs, a single load reads at most the latest
+200 tasks and says so in the UI if older tasks were skipped.
 
 RPC failures are handled in layers:
 
 1. HTTP 429, 5xx, timeouts, and network errors retry on the same endpoint
    with exponential backoff, honoring `Retry-After` when present.
-2. If an endpoint keeps failing, the next configured endpoint is tried.
-3. If an endpoint rejects JSON-RPC batches, the board falls back to
-   individual calls with bounded concurrency (4 at a time).
+2. If an endpoint keeps failing, the next configured endpoint is tried
+   (failover), and the UI names the endpoints that failed first.
+3. Multicall3, JSON-RPC batch, and single-call fallbacks as above.
 4. If one `getTask` call fails, the rest of the board still renders and a
    warning names the missing task ids.
 5. If everything fails, a clear error panel offers a retry button. A
-   previously loaded board stays on screen instead of blanking.
+   previously loaded board stays on screen, labelled with its pinned
+   block and last successful refresh time, instead of blanking.
 
 ## Configure the RPC
 
@@ -79,11 +111,18 @@ Default endpoints, tried in order:
 
 To use your own, pick any of these:
 
-- URL parameter (repeatable, tried before the defaults):
-  `index.html?rpc=https://your-rpc.example`
+- The RPC settings row on the page: save an endpoint and it is kept in
+  `localStorage` in your browser and tried first on the next visit. The
+  last endpoint that answered is also remembered and tried before the
+  defaults. Reset clears both.
+- URL parameter (repeatable, tried before the defaults, and remembered
+  the same way): `index.html?rpc=https://your-rpc.example`
 - Edit `DEFAULT_RPC_URLS` at the top of `app.js`.
 - Set `window.SIC_TASK_BOARD_CONFIG = { rpcUrls: ["https://..."] }` in a
   script tag before `app.js` loads.
+
+Endpoint order: `?rpc=` values, then the saved endpoint, then the last
+endpoint that answered, then page config, then the defaults.
 
 Only `https://` endpoints are accepted from the URL, plus `http://` on
 localhost for local development. No API key is required by the defaults;
@@ -125,8 +164,11 @@ IPFS gateways, plain nginx).
 ## Test
 
 Offline checks (decoding, status names, USDC formatting, deadlines,
-filtering, sorting, batched RPC, 429 fallback, total-failure error) use a
-mocked RPC and need no network:
+status-group filtering, award sorting, Multicall3 encode/decode
+cross-checked against an independent test-side codec, TaskPosted log
+decoding, RPC persistence order, block pinning on every call, Multicall3
+read path, batch fallback, award attachment, log-failure degradation,
+429 failover, total-failure error) use a mocked RPC and need no network:
 
 ```sh
 node test.mjs
@@ -138,31 +180,36 @@ Live check against the real contract (read-only `eth_call` only):
 node test.mjs --live
 ```
 
-### Documented live check, 2026-12-12 UTC
+### Documented live check, 2026-12-13 UTC
 
 Run against `0x6a156bb17046cb941b79ac7691b242163f98a472` via
-`https://mainnet.base.org`:
+`https://mainnet.base.org` (Multicall3 read path, awards via log failover):
 
 ```text
 VERSION()       = SICEscrow-0.3.0
+pinned block    = 69754276
+read via        = multicall3 on https://mainnet.base.org
 nextTaskId()    = 5
-totalEscrowed() = 0 USDC
-task #1: Accepted, 0 USDC remaining, deadline 2026-12-04 08:48 UTC, poster 0xbfca846b085c94c490488d036735ce903da2faaa, worker 0xbea03ee7f9fbea92b5443f3deedec2fb7e0c4615
-task #2: Accepted, 0 USDC remaining, deadline 2026-12-19 15:33 UTC, poster 0xbfca846b085c94c490488d036735ce903da2faaa, worker 0x93be7f04de2fd79379f910f598d13e16e5d8e867
-task #3: Accepted, 0 USDC remaining, deadline 2026-12-19 15:33 UTC, poster 0xbfca846b085c94c490488d036735ce903da2faaa, worker 0x1088eb47b6fb18160c68be204c1e628c3fd4e8f1
-task #4: Accepted, 0 USDC remaining, deadline 2026-12-19 15:33 UTC, poster 0xbfca846b085c94c490488d036735ce903da2faaa, worker 0x1088eb47b6fb18160c68be204c1e628c3fd4e8f1
+totalEscrowed() = 0 USDC still locked
+awards complete = true
+task #1: Accepted, award 1 USDC nominal, 0 USDC still locked, posting tx 0xa240af38d71b27f58f2142eb972a50d32545d3475e60425283f476dfb201481e
+task #2: Accepted, award 5 USDC nominal, 0 USDC still locked, posting tx 0x8ea6660e0d08eda190e46a6ab3902e4b093d874dcafaf5caca50af816a106bb5
+task #3: Accepted, award 5 USDC nominal, 0 USDC still locked, posting tx 0xf2904ece68f769d0bb53a7cb348664e84fb78356a2c44dd87f655c85bada3122
+task #4: Accepted, award 5 USDC nominal, 0 USDC still locked, posting tx 0x661c151552a7de1215175a13ef5613e76a0a19fe801ffa4c77247318773d868f
 ```
 
 Tasks 1 to 4 exist and are all Accepted at check time, which is why the
-live board currently shows completed cards and an open count of 0. The
-amounts read 0 because settlement zeroes the escrow field (see above).
-Use `?demo=1` to see the open and in-progress styling, or post a new task
-and refresh.
+live board currently shows settled cards and an open count of 0. The
+locked amounts read 0 because settlement zeroes the escrow field; the
+nominal awards above come from the `TaskPosted` logs and are what the
+cards headline. Use `?demo=1` to see the open and in-progress styling, or
+post a new task and refresh.
 
 Manual check: open the page, confirm the header shows version
-`SICEscrow-0.3.0` and 4 tasks posted, click the Accepted filter chip,
-search for `93be` to isolate task 2, and follow a BaseScan link to compare
-`getTask(2)` field by field.
+`SICEscrow-0.3.0`, 4 tasks posted, 16 USDC awarded (nominal), 0 still
+locked, and a pinned block; click the Settled filter chip, search for
+`93be` to isolate task 2, and follow its posting-tx BaseScan link and the
+contract Read Contract link to compare `getTask(2)` field by field.
 
 ## Files
 
